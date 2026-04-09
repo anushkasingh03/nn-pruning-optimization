@@ -1,0 +1,5 @@
+experiment,bits,method,accuracy
+FP32 baseline,32,none,93.22
+min-max PTQ,8,min-max,93.27
+min-max PTQ,4,min-max,33.09
+min-max PTQ,2,min-max,10.0
