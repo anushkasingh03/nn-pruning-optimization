@@ -597,5 +597,5 @@ def run_experiment_2():
             r['experiment'], r['bits'], r['calibration'], r['accuracy']))
 
 if __name__ == '__main__':
-    #run_experiment_1()
+    run_experiment_1()
     run_experiment_2()
