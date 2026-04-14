@@ -1,0 +1,4 @@
+experiment,bits,weight_quant,accuracy
+FP32 baseline,32,none,93.22
+per-layer (W only),4,per-layer,82.9
+per-channel (W only),4,per-channel,92.89

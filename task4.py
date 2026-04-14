@@ -284,20 +284,8 @@ def run_experiment_1():
             r['experiment'], r['bits'], r['method'], r['accuracy']))
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 #  Experiment 2: KL-divergence calibration (TensorRT-style)
-#
-#  Calibration points:
-#  - Each BasicBlock's output: post-ReLU by construction (the block ends in
-#    F.relu), so values are non-negative and the TensorRT KL algorithm applies.
-#  - The top-level bn1: followed immediately by F.relu in the forward pass,
-#    so we apply ReLU inside the hook to observe post-ReLU values.
-#  - The final Linear layer: no ReLU after, so we use signed min-max.
-#
-#  We deliberately do NOT hook individual BN layers inside blocks, because
-#  the second BN (bn2) is NOT followed by ReLU — its output enters a residual
-#  addition. Quantizing it as if it were post-ReLU would break the block.
-# ══════════════════════════════════════════════════════════════════════════════
+
 from models.resnet import BasicBlock
 
 
@@ -544,9 +532,8 @@ def ptq_kl(baseline_net: nn.Module, calib_loader, num_bits: int) -> float:
     return evaluate(net)
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 #  Experiment 2 runner (8-bit only, per task specification)
-# ══════════════════════════════════════════════════════════════════════════════
+
 def run_experiment_2():
     os.makedirs('results', exist_ok=True)
     results = []
@@ -561,9 +548,7 @@ def run_experiment_2():
 
     calib_loader = make_calibration_loader(num_images=1000)
 
-    print('=' * 60)
     print('Experiment 2: min-max vs KL-divergence calibration (8 bits)')
-    print('=' * 60)
 
     print('\n  Running min-max PTQ at 8 bits')
     acc_minmax = ptq_minmax(baseline_net, calib_loader, num_bits=8)
@@ -595,7 +580,114 @@ def run_experiment_2():
     for r in results:
         print('{:<20} {:>6} {:>14} {:>9.2f}%'.format(
             r['experiment'], r['bits'], r['calibration'], r['accuracy']))
+        
 
+#  Experiment 3: Per-channel weight quantization
+
+def quantize_dequantize_minmax_per_channel(weight: torch.Tensor,
+                                            num_bits: int) -> torch.Tensor:
+    
+    # Symmetric signed range: e.g. for 4 bits, [-7, 7]
+    qmax = 2 ** (num_bits - 1) - 1
+
+    out_ch = weight.shape[0]
+    w_flat = weight.reshape(out_ch, -1)
+
+    # Per-channel max of |w|
+    w_absmax = w_flat.abs().max(dim=1, keepdim=True).values   # shape [out_ch, 1]
+
+    # Avoid division by zero on constant-zero filters
+    w_absmax = torch.where(w_absmax == 0,
+                           torch.ones_like(w_absmax),
+                           w_absmax)
+
+    scale = w_absmax / qmax                                    # shape [out_ch, 1]
+
+    # Symmetric quantize: round, clamp to [-qmax, qmax], dequantize
+    w_q = torch.round(w_flat / scale).clamp(-qmax, qmax)
+    w_dq = w_q * scale
+
+    return w_dq.reshape(weight.shape)
+
+def quantize_model_weights_per_channel(net: nn.Module, num_bits: int) -> None:
+    """
+    Quantize every Conv2d and Linear weight tensor per-output-channel.
+    Each filter gets its own scale.
+    """
+    with torch.no_grad():
+        for module in net.modules():
+            if isinstance(module, (nn.Conv2d, nn.Linear)):
+                module.weight.data = quantize_dequantize_minmax_per_channel(
+                    module.weight.data, num_bits)
+
+
+def ptq_minmax_per_channel(baseline_net: nn.Module, calib_loader,
+                           num_bits: int) -> float:
+    """
+    PTQ using per-channel weight quantization and per-tensor min-max
+    activation quantization (same activation scheme as Experiment 1).
+    """
+    net = copy.deepcopy(baseline_net)
+    quantize_model_weights_per_channel(net, num_bits)
+    observers = collect_activation_ranges(net, calib_loader, num_batches=10)
+    install_activation_quantizers(net, observers, num_bits)
+    return evaluate(net)
+
+
+#  Experiment 3 runner
+
+def run_experiment_3():
+    os.makedirs('results', exist_ok=True)
+    results = []
+
+    baseline_net = load_baseline()
+    fp32_acc = evaluate(baseline_net)
+    print(f'\nFP32 baseline accuracy: {fp32_acc:.2f}%\n')
+    results.append({
+        'experiment': 'FP32 baseline', 'bits': 32,
+        'weight_quant': 'none', 'accuracy': round(fp32_acc, 2),
+    })
+
+    print('Experiment 3: per-layer vs per-channel weight quantization (4 bits)')
+
+    # Per-layer weight quantization at 4 bits, FP32 activations
+    print('\n  Running per-layer weight quantization at 4 bits')
+    net_pl = copy.deepcopy(baseline_net)
+    quantize_model_weights(net_pl, num_bits=4)
+    acc_pl = evaluate(net_pl)
+    print(f'  Per-layer accuracy:   {acc_pl:.2f}%')
+    results.append({
+        'experiment': 'per-layer (W only)', 'bits': 4,
+        'weight_quant': 'per-layer', 'accuracy': round(acc_pl, 2),
+    })
+
+    # Per-channel weight quantization at 4 bits, FP32 activations
+    print('\n  Running per-channel weight quantization at 4 bits')
+    net_pc = copy.deepcopy(baseline_net)
+    quantize_model_weights_per_channel(net_pc, num_bits=4)
+    acc_pc = evaluate(net_pc)
+    print(f'  Per-channel accuracy: {acc_pc:.2f}%')
+    results.append({
+        'experiment': 'per-channel (W only)', 'bits': 4,
+        'weight_quant': 'per-channel', 'accuracy': round(acc_pc, 2),
+    })
+
+    csv_path = 'results/task4_experiment3.csv'
+    fieldnames = ['experiment', 'bits', 'weight_quant', 'accuracy']
+    with open(csv_path, 'w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(results)
+    print(f'\n==> Results saved to {csv_path}')
+
+    print('\n{:<24} {:>6} {:>14} {:>10}'.format(
+        'Experiment', 'Bits', 'Weight Quant', 'Accuracy'))
+    print('-' * 58)
+    for r in results:
+        print('{:<24} {:>6} {:>14} {:>9.2f}%'.format(
+            r['experiment'], r['bits'], r['weight_quant'], r['accuracy']))
+    
 if __name__ == '__main__':
     run_experiment_1()
     run_experiment_2()
+    run_experiment_3()
