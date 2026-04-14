@@ -1,0 +1,7 @@
+{
+  "bits": 8,
+  "num_epochs": 20,
+  "lr": 0.0001,
+  "best_float_acc": 85.82,
+  "quant_acc": 73.61
+}

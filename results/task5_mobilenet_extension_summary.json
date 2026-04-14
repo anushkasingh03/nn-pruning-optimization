@@ -1,0 +1,8 @@
+{
+  "mobilenet_fp32_acc": 85.5,
+  "mobilenet_ptq_8_acc": 82.65,
+  "mobilenet_qat_8_acc": 84.03,
+  "mobilenet_qat_gain": 1.3799999999999955,
+  "resnet_ptq_8_acc": null,
+  "resnet_qat_8_acc": null
+}
