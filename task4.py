@@ -565,7 +565,7 @@ def run_experiment_2():
     print('Experiment 2: min-max vs KL-divergence calibration (8 bits)')
     print('=' * 60)
 
-    print('\n  Running min-max PTQ at 8 bits...')
+    print('\n  Running min-max PTQ at 8 bits')
     acc_minmax = ptq_minmax(baseline_net, calib_loader, num_bits=8)
     print(f'  Min-max accuracy:       {acc_minmax:.2f}%')
     results.append({
@@ -573,7 +573,7 @@ def run_experiment_2():
         'calibration': 'min-max', 'accuracy': round(acc_minmax, 2),
     })
 
-    print('\n  Running KL-divergence PTQ at 8 bits...')
+    print('\n  Running KL-divergence PTQ at 8 bits')
     acc_kl = ptq_kl(baseline_net, calib_loader, num_bits=8)
     print(f'  KL-divergence accuracy: {acc_kl:.2f}%')
     results.append({
