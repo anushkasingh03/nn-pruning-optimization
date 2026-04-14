@@ -1,0 +1,4 @@
+experiment,bits,calibration,accuracy
+FP32 baseline,32,none,93.22
+min-max PTQ,8,min-max,93.27
+KL PTQ,8,KL,92.9

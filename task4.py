@@ -10,6 +10,7 @@ import csv
 
 import torch
 import torch.nn as nn
+import numpy as np
 import torchvision
 import torchvision.transforms as transforms
 
@@ -283,5 +284,318 @@ def run_experiment_1():
             r['experiment'], r['bits'], r['method'], r['accuracy']))
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  Experiment 2: KL-divergence calibration (TensorRT-style)
+#
+#  Calibration points:
+#  - Each BasicBlock's output: post-ReLU by construction (the block ends in
+#    F.relu), so values are non-negative and the TensorRT KL algorithm applies.
+#  - The top-level bn1: followed immediately by F.relu in the forward pass,
+#    so we apply ReLU inside the hook to observe post-ReLU values.
+#  - The final Linear layer: no ReLU after, so we use signed min-max.
+#
+#  We deliberately do NOT hook individual BN layers inside blocks, because
+#  the second BN (bn2) is NOT followed by ReLU — its output enters a residual
+#  addition. Quantizing it as if it were post-ReLU would break the block.
+# ══════════════════════════════════════════════════════════════════════════════
+from models.resnet import BasicBlock
+
+
+class PositiveHistogramObserver:
+    """Records a histogram of non-negative activation values."""
+    def __init__(self, num_bins: int = 2048):
+        self.num_bins = num_bins
+        self.histogram = np.zeros(num_bins, dtype=np.float64)
+        self.max_val = 0.0
+
+    def observe(self, x: torch.Tensor):
+        batch_max = x.max().item()
+        if batch_max <= 0:
+            return  # all zeros, nothing to observe
+
+        if self.max_val == 0.0:
+            self.max_val = batch_max
+
+        if batch_max > self.max_val:
+            # Rebin the existing histogram into a wider range
+            new_max = batch_max * 1.1
+            old_edges = np.linspace(0, self.max_val, self.num_bins + 1)
+            new_edges = np.linspace(0, new_max, self.num_bins + 1)
+            old_centers = (old_edges[:-1] + old_edges[1:]) / 2
+            new_idx = np.clip(
+                np.searchsorted(new_edges, old_centers) - 1,
+                0, self.num_bins - 1)
+            new_hist = np.zeros(self.num_bins, dtype=np.float64)
+            np.add.at(new_hist, new_idx, self.histogram)
+            self.histogram = new_hist
+            self.max_val = new_max
+
+        flat = x.flatten().cpu().numpy()
+        batch_hist, _ = np.histogram(
+            flat, bins=self.num_bins, range=(0, self.max_val))
+        self.histogram += batch_hist
+
+
+class SignedMinMaxObserver:
+    """Signed min-max observer for the final Linear layer."""
+    def __init__(self):
+        self.min_val = float('inf')
+        self.max_val = float('-inf')
+
+    def observe(self, x: torch.Tensor):
+        cur_min = x.min().item()
+        cur_max = x.max().item()
+        if cur_min < self.min_val:
+            self.min_val = cur_min
+        if cur_max > self.max_val:
+            self.max_val = cur_max
+
+
+def collect_kl_calibration(net: nn.Module, calib_loader,
+                           num_batches: int = 10, num_bins: int = 2048):
+    """
+    Attach calibration hooks at safe post-ReLU points:
+      - BasicBlock outputs (always post-ReLU by construction)
+      - The top-level bn1 (manually apply ReLU inside the hook)
+      - The final Linear layer (signed min-max, no ReLU after)
+    """
+    observers = {}
+    handles = []
+
+    def make_positive_hook(obs, apply_relu: bool):
+        def hook(module, inputs, output):
+            x = output.detach()
+            if apply_relu:
+                x = torch.relu(x)
+            obs.observe(x)
+        return hook
+
+    def make_signed_hook(obs):
+        def hook(module, inputs, output):
+            obs.observe(output.detach())
+        return hook
+
+    # The top-level bn1 — followed by F.relu in the forward pass
+    top_bn1 = net.bn1
+    obs_bn1 = PositiveHistogramObserver(num_bins=num_bins)
+    observers[top_bn1] = obs_bn1
+    handles.append(top_bn1.register_forward_hook(
+        make_positive_hook(obs_bn1, apply_relu=True)))
+
+    # Every BasicBlock — its forward ends with F.relu, so output is non-negative
+    for module in net.modules():
+        if isinstance(module, BasicBlock):
+            obs = PositiveHistogramObserver(num_bins=num_bins)
+            observers[module] = obs
+            handles.append(module.register_forward_hook(
+                make_positive_hook(obs, apply_relu=False)))
+
+    # Final Linear layer — signed logits
+    obs_lin = SignedMinMaxObserver()
+    observers[net.linear] = obs_lin
+    handles.append(net.linear.register_forward_hook(make_signed_hook(obs_lin)))
+
+    net.eval()
+    with torch.no_grad():
+        for i, (inputs, _) in enumerate(calib_loader):
+            if i >= num_batches:
+                break
+            inputs = inputs.to(device)
+            net(inputs)
+
+    for h in handles:
+        h.remove()
+
+    return observers
+
+
+def compute_kl_threshold(histogram: np.ndarray, num_bits: int) -> int:
+    """
+    TensorRT-style KL-divergence calibration on a non-negative histogram.
+    Returns the bin index of the threshold minimizing D_KL(P || Q).
+    """
+    num_bins = len(histogram)
+    num_quant_levels = 2 ** num_bits
+
+    if num_bins <= num_quant_levels:
+        return num_bins
+
+    best_threshold_bin = num_bins  # default: use the full range (no clipping)
+    best_kl = float('inf')
+
+    for threshold_bin in range(num_quant_levels, num_bins + 1):
+        # Reference distribution P: clip tail mass into the last bin
+        P = histogram[:threshold_bin].astype(np.float64).copy()
+        P[-1] += histogram[threshold_bin:].sum()
+
+        P_sum = P.sum()
+        if P_sum == 0:
+            continue
+        P_norm = P / P_sum
+
+        # Quantized distribution Q: merge source bins into num_quant_levels groups,
+        # then expand back, distributing mass over originally non-zero source bins.
+        Q = np.zeros(threshold_bin, dtype=np.float64)
+        bins_per_level = threshold_bin / num_quant_levels
+
+        for q in range(num_quant_levels):
+            start = int(np.floor(q * bins_per_level))
+            end = int(np.floor((q + 1) * bins_per_level))
+            if q == num_quant_levels - 1:
+                end = threshold_bin
+            end = max(end, start + 1)
+            end = min(end, threshold_bin)
+
+            source_slice = histogram[start:end]
+            mass = source_slice.sum()
+            if mass == 0:
+                continue
+            nonzero_count = (source_slice > 0).sum()
+            if nonzero_count == 0:
+                continue
+            share = mass / nonzero_count
+            for i in range(start, end):
+                if histogram[i] > 0:
+                    Q[i] = share
+
+        Q_sum = Q.sum()
+        if Q_sum == 0:
+            continue
+        Q_norm = Q / Q_sum
+
+        mask = (P_norm > 0) & (Q_norm > 0)
+        if not mask.any():
+            continue
+        kl = float(np.sum(P_norm[mask] * np.log(P_norm[mask] / Q_norm[mask])))
+
+        if kl < best_kl:
+            best_kl = kl
+            best_threshold_bin = threshold_bin
+
+    return best_threshold_bin
+
+
+def install_kl_activation_quantizers(net: nn.Module, observers: dict,
+                                      num_bits: int):
+    """
+    Install inference-time quantization hooks using KL-chosen thresholds
+    for positive (post-ReLU) observers and min-max for signed observers.
+    """
+    handles = []
+
+    def make_positive_hook(threshold, num_bits, apply_relu: bool):
+        # Unsigned quantization of non-negative values into [0, threshold].
+        qmin = 0
+        qmax = 2 ** num_bits - 1
+        scale = threshold / qmax if threshold > 0 else 1.0
+
+        def hook(module, inputs, output):
+            x = output
+            if apply_relu:
+                x = torch.relu(x)
+            x_q = torch.round(x / scale).clamp(qmin, qmax)
+            return x_q * scale
+        return hook
+
+    def make_signed_hook(min_val, max_val, num_bits):
+        qmin = 0
+        qmax = 2 ** num_bits - 1
+        if max_val == min_val:
+            def hook(module, inputs, output):
+                return output
+            return hook
+        scale = (max_val - min_val) / (qmax - qmin)
+        zero_point = qmin - min_val / scale
+
+        def hook(module, inputs, output):
+            x_q = torch.round(output / scale + zero_point).clamp(qmin, qmax)
+            return (x_q - zero_point) * scale
+        return hook
+
+    # Re-identify which modules need which hook kind based on observer type.
+    top_bn1 = net.bn1
+    for module, obs in observers.items():
+        if isinstance(obs, PositiveHistogramObserver):
+            best_bin = compute_kl_threshold(obs.histogram, num_bits)
+            threshold = (best_bin / obs.num_bins) * obs.max_val
+            if threshold <= 0:
+                threshold = obs.max_val if obs.max_val > 0 else 1.0
+            apply_relu = (module is top_bn1)  # only the top bn1 needs ReLU
+            h = module.register_forward_hook(
+                make_positive_hook(threshold, num_bits, apply_relu))
+        else:  # SignedMinMaxObserver
+            h = module.register_forward_hook(
+                make_signed_hook(obs.min_val, obs.max_val, num_bits))
+        handles.append(h)
+
+    return handles
+
+
+def ptq_kl(baseline_net: nn.Module, calib_loader, num_bits: int) -> float:
+    """
+    PTQ with KL-divergence calibration for post-ReLU activations.
+    Weights are quantized with per-tensor min-max.
+    """
+    net = copy.deepcopy(baseline_net)
+    quantize_model_weights(net, num_bits)
+    observers = collect_kl_calibration(
+        net, calib_loader, num_batches=10, num_bins=2048)
+    install_kl_activation_quantizers(net, observers, num_bits)
+    return evaluate(net)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Experiment 2 runner (8-bit only, per task specification)
+# ══════════════════════════════════════════════════════════════════════════════
+def run_experiment_2():
+    os.makedirs('results', exist_ok=True)
+    results = []
+
+    baseline_net = load_baseline()
+    fp32_acc = evaluate(baseline_net)
+    print(f'\nFP32 baseline accuracy: {fp32_acc:.2f}%\n')
+    results.append({
+        'experiment': 'FP32 baseline', 'bits': 32,
+        'calibration': 'none', 'accuracy': round(fp32_acc, 2),
+    })
+
+    calib_loader = make_calibration_loader(num_images=1000)
+
+    print('=' * 60)
+    print('Experiment 2: min-max vs KL-divergence calibration (8 bits)')
+    print('=' * 60)
+
+    print('\n  Running min-max PTQ at 8 bits...')
+    acc_minmax = ptq_minmax(baseline_net, calib_loader, num_bits=8)
+    print(f'  Min-max accuracy:       {acc_minmax:.2f}%')
+    results.append({
+        'experiment': 'min-max PTQ', 'bits': 8,
+        'calibration': 'min-max', 'accuracy': round(acc_minmax, 2),
+    })
+
+    print('\n  Running KL-divergence PTQ at 8 bits...')
+    acc_kl = ptq_kl(baseline_net, calib_loader, num_bits=8)
+    print(f'  KL-divergence accuracy: {acc_kl:.2f}%')
+    results.append({
+        'experiment': 'KL PTQ', 'bits': 8,
+        'calibration': 'KL', 'accuracy': round(acc_kl, 2),
+    })
+
+    csv_path = 'results/task4_experiment2.csv'
+    fieldnames = ['experiment', 'bits', 'calibration', 'accuracy']
+    with open(csv_path, 'w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(results)
+    print(f'\n==> Results saved to {csv_path}')
+
+    print('\n{:<20} {:>6} {:>14} {:>10}'.format(
+        'Experiment', 'Bits', 'Calibration', 'Accuracy'))
+    print('-' * 54)
+    for r in results:
+        print('{:<20} {:>6} {:>14} {:>9.2f}%'.format(
+            r['experiment'], r['bits'], r['calibration'], r['accuracy']))
+
 if __name__ == '__main__':
-    run_experiment_1()
+    #run_experiment_1()
+    run_experiment_2()
