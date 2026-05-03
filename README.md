@@ -146,27 +146,6 @@ acc_curve.png
 recuction_record.txt
 ```
 
-The exact files may vary depending on the experiment.
-
-## File Size Note
-
-Checkpoint files such as `.pth` files may be too large for normal GitHub upload.
-
-If the checkpoint folder is too large, do not upload it directly through the GitHub webpage. Instead, use one of the following methods:
-
-1. Upload checkpoint files to Google Drive and provide the download link in this README.
-2. Use Git LFS for large `.pth` files.
-3. Upload only the code and notebook, and ask users to train the models themselves.
-
-If checkpoints are not included in the repository, users should download them separately and place them under the project root:
-
-```text
-project/
-├── README.md
-├── pruning_finetune.ipynb
-├── modified_main.py
-└── checkpoint/
-```
 
 ## Notebook Path Setup
 
@@ -250,60 +229,6 @@ The project records the following results:
 - MACs before and after pruning
 - MACs reduction percentage
 - parameter reduction percentage
-
-## Common Errors
-
-### `ModuleNotFoundError: No module named 'models'`
-
-This usually means the notebook or script cannot find the `pytorch-cifar` folder.
-
-Make sure the path is correctly added:
-
-```python
-sys.path.append(str(CIFAR_ROOT))
-```
-
-Also make sure `models/` exists inside the `pytorch-cifar` folder.
-
-### `FileNotFoundError`
-
-This usually means the checkpoint path is wrong.
-
-Check whether the checkpoint file exists and whether `dir_load_path` points to the correct file.
-
-### Model Architecture Mismatch
-
-A checkpoint trained for VGG cannot be loaded into ResNet18, and a ResNet18 checkpoint cannot be loaded into VGG.
-
-Make sure the checkpoint matches the model architecture used in the notebook.
-
-## Recommended GitHub Upload
-
-Recommended files to upload:
-
-```text
-README.md
-pruning_finetune.ipynb
-modified_main.py
-```
-
-Optional:
-
-```text
-small result files
-loss_curve.png
-acc_curve.png
-recuction_record.txt
-```
-
-Not recommended for normal GitHub upload:
-
-```text
-large .pth checkpoint files
-large checkpoint folders
-```
-
-For large checkpoints, use Google Drive or Git LFS.
 
 ## Acknowledgement
 
