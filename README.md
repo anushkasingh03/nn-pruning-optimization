@@ -253,14 +253,14 @@ results/task_4_experiment4.csv
 
 
 ## Task 5 — Quantization-Aware Training (QAT)
-# Neural Network Pruning and Quantization
+### Neural Network Pruning and Quantization
 
 This repository contains experiments for a pruning and quantization study on
 ResNet-18 and MobileNetV2 using CIFAR-10. The current branch focuses on
 Task 5: quantization-aware training (QAT), with Task 4 post-training
 quantization (PTQ) results used as comparison baselines.
 
-## Task 5 Overview
+### Task 5 Overview
 
 Task 5 evaluates whether QAT improves accuracy after low-bit quantization.
 The main experiment starts from the shared FP32 ResNet-18 CIFAR-10 checkpoint
@@ -276,7 +276,7 @@ Unlike PTQ, which quantizes only after training, QAT exposes the model to
 rounding and clipping noise during fine-tuning. Gradients are passed through
 the fake quantizer using a straight-through estimator (STE).
 
-## Repository Layout
+### Repository Layout
 
 ```text
 .
@@ -299,7 +299,7 @@ the fake quantizer using a straight-through estimator (STE).
 └── bn_folding.ipynb               # BN folding and INT8 PTQ support experiment
 ```
 
-## Main ResNet-18 QAT Results
+### Main ResNet-18 QAT Results
 
 The main reported QAT numbers come from `task5_subtask_1_and_2.ipynb`.
 They should be interpreted as simulated/fake-quantized QAT results, not as
@@ -317,7 +317,7 @@ The result matches the expected behavior of QAT: PTQ works well at 8-bit,
 but collapses at lower precision, while QAT recovers much of the accuracy by
 training the model under quantization noise.
 
-## Converted QAT Sanity Check
+### Converted QAT Sanity Check
 
 `task5_qat.ipynb` uses PyTorch eager-mode QAT and converts the model to
 quantized modules before evaluation. These results are more conservative:
@@ -331,7 +331,7 @@ quantized modules before evaluation. These results are more conservative:
 This distinction matters. Simulated QAT measures robustness to quantization
 noise, while converted QAT is closer to deployment behavior.
 
-## MobileNetV2 Extension
+### MobileNetV2 Extension
 
 The MobileNetV2 extension tests whether QAT helps a compact architecture,
 which is usually more sensitive to quantization.
@@ -342,7 +342,7 @@ which is usually more sensitive to quantization.
 
 The MobileNetV2 result is an extension, not the main Task 5 baseline.
 
-## Important Interpretation Notes
+### Important Interpretation Notes
 
 - The main ResNet-18 table uses simulated QAT with fake quantization and STE.
 - The simulated QAT result should not be claimed as deployable INT4/INT2
@@ -352,7 +352,7 @@ The MobileNetV2 result is an extension, not the main Task 5 baseline.
 - The stale MobileNet JSON result files have been aligned with the notebook
   summary results.
 
-## Reproduction Notes
+### Reproduction Notes
 
 Most experiments were run in Google Colab with GPU support. The notebooks
 expect the project to be mounted at:
