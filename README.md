@@ -11,7 +11,9 @@ The `pytorch-cifar` repository is not originally written by this project.
 This project only modifies part of the original training code, especially `main.py`, to support group LASSO regularization. The rest of the training pipeline and model definitions still come from the original `pytorch-cifar` project.
 
 To run this project, you need to first prepare the original `pytorch-cifar` repository, then replace or modify its `main.py` with the version provided in this project.
+##Results
 
+Results are in https://drive.google.com/drive/folders/13UrwbOKSWB8watB6q_17kYmix7vUm-by?usp=drive_link
 ## Main Changes
 
 The main changes in this project include:
