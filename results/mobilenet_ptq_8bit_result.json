@@ -2,5 +2,5 @@
   "bits": 8,
   "calibration_batches": 64,
   "engine": "fbgemm",
-  "quant_acc": 39.34
+  "quant_acc": 82.65
 }
