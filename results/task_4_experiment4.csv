@@ -1,0 +1,4 @@
+experiment,bits,bias_quant,accuracy
+FP32 baseline,32,N/A,93.22
+8-bit PTQ,8,quantized,93.2
+8-bit PTQ,8,FP32,93.22
